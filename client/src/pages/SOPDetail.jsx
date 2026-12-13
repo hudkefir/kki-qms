@@ -33,6 +33,7 @@ import {
   ChevronDown,
   ChevronRight,
   ShieldCheck,
+  Pencil,
 } from 'lucide-react';
 import { useFetch, apiPut, apiPost, apiDelete } from '../hooks/useApi';
 import { useAuth } from '../hooks/useAuth';
@@ -81,6 +82,24 @@ const TABS = [
 const STATUS_OPTIONS = ['active', 'in_review', 'approved', 'draft', 'archived'];
 const AUDIT_STATUSES = ['met', 'partial', 'not_met', 'na'];
 
+// File-name helpers for rename / upload-name. The extension is always kept.
+function splitExt(name) {
+  const n = String(name || '');
+  const dot = n.lastIndexOf('.');
+  return dot > 0 ? { base: n.slice(0, dot), ext: n.slice(dot) } : { base: n, ext: '' };
+}
+function withExt(base, ext) {
+  const b = String(base || '').trim();
+  return ext && b.toLowerCase().endsWith(ext.toLowerCase()) ? b : `${b}${ext}`;
+}
+function validateFileName(base) {
+  const b = String(base || '').trim();
+  if (!b) return 'File name cannot be empty.';
+  if (/[\\/:*?"<>|\x00-\x1f]/.test(b)) return 'File name cannot contain \\ / : * ? " < > | or control characters.';
+  if (/^\.+$/.test(b)) return 'Invalid file name.';
+  return null;
+}
+
 export default function SOPDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -111,6 +130,13 @@ export default function SOPDetail() {
   const [uploading, setUploading] = useState(false);
   const [pendingUpload, setPendingUpload] = useState(null); // staged File awaiting bump choice
   const [majorRevision, setMajorRevision] = useState(false);
+
+  const [uploadName, setUploadName] = useState(''); // stored file name (without extension) for the staged upload
+
+  // File rename
+  const [renameTarget, setRenameTarget] = useState(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [renaming, setRenaming] = useState(false);
 
   // File delete
   const [deleteFileTarget, setDeleteFileTarget] = useState(null);
@@ -336,17 +362,21 @@ export default function SOPDetail() {
     const file = e.target.files?.[0];
     if (!file) return;
     setPendingUpload(file);
+    setUploadName(splitExt(file.name).base);
     setMajorRevision(false);
     e.target.value = '';
   };
 
   const handleConfirmUpload = async () => {
     if (!pendingUpload) return;
+    const nameError = validateFileName(uploadName);
+    if (nameError) { alert(nameError); return; }
     setUploading(true);
     try {
       const formData = new FormData();
       formData.append('file', pendingUpload);
       formData.append('bump', majorRevision ? 'major' : 'minor');
+      formData.append('filename', withExt(uploadName, splitExt(pendingUpload.name).ext));
       const res = await fetch(`/api/sops/${id}/upload`, {
         method: 'POST',
         credentials: 'include',
@@ -364,6 +394,29 @@ export default function SOPDetail() {
       alert('Upload failed: ' + err.message);
     } finally {
       setUploading(false);
+    }
+  };
+
+  const openRename = (file) => {
+    setRenameTarget(file);
+    setRenameValue(splitExt(file.original_name).base);
+  };
+
+  const handleRenameFile = async () => {
+    if (!renameTarget) return;
+    const nameError = validateFileName(renameValue);
+    if (nameError) { alert(nameError); return; }
+    setRenaming(true);
+    try {
+      await apiPut(`/api/files/${renameTarget.id}/rename`, {
+        name: withExt(renameValue, splitExt(renameTarget.original_name).ext),
+      });
+      refetchFiles();
+      setRenameTarget(null);
+    } catch (err) {
+      alert('Rename failed: ' + err.message);
+    } finally {
+      setRenaming(false);
     }
   };
 
@@ -1002,6 +1055,16 @@ export default function SOPDetail() {
                                 <Download className="w-3.5 h-3.5" />
                                 Download
                               </a>
+                              {canWrite() && (
+                                <button
+                                  onClick={(e) => { e.stopPropagation(); openRename(current); }}
+                                  className="flex items-center gap-1 text-xs text-navy-600 hover:text-navy-800 font-medium"
+                                  title="Rename file"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                  Rename
+                                </button>
+                              )}
                               {hasRole('admin') && (
                                 <button
                                   onClick={(e) => { e.stopPropagation(); setDeleteFileTarget(current); }}
@@ -1038,6 +1101,7 @@ export default function SOPDetail() {
                                           <Archive className="w-3 h-3" />
                                           Superseded
                                         </span>
+                                        <span className="text-xs text-gray-700 truncate max-w-xs" title={f.original_name}>{f.original_name}</span>
                                         <span className="text-xs text-gray-500">{formatFileSize(f.file_size)}</span>
                                         <span className="text-xs text-gray-400">by {f.uploaded_by}</span>
                                         <span className="text-xs text-gray-400">{formatDate(f.uploaded_at)}</span>
@@ -1066,6 +1130,15 @@ export default function SOPDetail() {
                                         >
                                           <Download className="w-3.5 h-3.5" />
                                         </a>
+                                        {canWrite() && (
+                                          <button
+                                            onClick={(e) => { e.stopPropagation(); openRename(f); }}
+                                            className="text-xs text-gray-400 hover:text-navy-600"
+                                            title="Rename file"
+                                          >
+                                            <Pencil className="w-3.5 h-3.5" />
+                                          </button>
+                                        )}
                                         {hasRole('admin') && (
                                           <button
                                             onClick={(e) => { e.stopPropagation(); setDeleteFileTarget(f); }}
@@ -1461,6 +1534,21 @@ export default function SOPDetail() {
                 <div className="text-sm font-medium text-gray-900 break-all">{pendingUpload.name}</div>
               </div>
 
+              <div>
+                <label className="block text-[11px] uppercase tracking-wide text-gray-400 mb-1">File name (optional)</label>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={uploadName}
+                    onChange={(e) => setUploadName(e.target.value)}
+                    disabled={uploading}
+                    className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-navy-700"
+                  />
+                  <span className="text-sm text-gray-500">{splitExt(pendingUpload.name).ext}</span>
+                </div>
+                <p className="text-xs text-gray-400 mt-1">Name shown on this record and used for downloads. The extension is kept.</p>
+              </div>
+
               <div className="flex items-center gap-2 text-sm">
                 <span className="text-gray-500">Document version</span>
                 <span className="font-semibold text-gray-700">{sop.version || '1.0'}</span>
@@ -1493,7 +1581,7 @@ export default function SOPDetail() {
 
               <div className="flex justify-end gap-2 pt-1">
                 <button
-                  onClick={() => { setPendingUpload(null); setMajorRevision(false); }}
+                  onClick={() => { setPendingUpload(null); setUploadName(''); setMajorRevision(false); }}
                   disabled={uploading}
                   className="px-3 py-1.5 text-sm text-gray-600 hover:text-gray-800 border border-gray-300 rounded-lg disabled:opacity-50"
                 >
@@ -1511,6 +1599,49 @@ export default function SOPDetail() {
           </Modal>
         );
       })()}
+
+      {renameTarget && (
+        <Modal isOpen={true} onClose={() => { if (!renaming) setRenameTarget(null); }} title="Rename File">
+          <div className="p-4 space-y-4">
+            <div>
+              <div className="text-[11px] uppercase tracking-wide text-gray-400">Current name</div>
+              <div className="text-sm font-medium text-gray-900 break-all">{renameTarget.original_name}</div>
+            </div>
+            <div>
+              <label className="block text-[11px] uppercase tracking-wide text-gray-400 mb-1">New name</label>
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  autoFocus
+                  value={renameValue}
+                  onChange={(e) => setRenameValue(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') handleRenameFile(); }}
+                  disabled={renaming}
+                  className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-navy-700"
+                />
+                <span className="text-sm text-gray-500">{splitExt(renameTarget.original_name).ext}</span>
+              </div>
+              <p className="text-xs text-gray-400 mt-1">Only the name changes. Version, dates, status and file content stay the same.</p>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setRenameTarget(null)}
+                disabled={renaming}
+                className="px-3 py-1.5 text-sm text-gray-600 hover:text-gray-800 border border-gray-300 rounded-lg disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleRenameFile}
+                disabled={renaming}
+                className="px-3 py-1.5 text-sm text-white bg-navy-800 hover:bg-navy-700 rounded-lg disabled:opacity-50"
+              >
+                {renaming ? 'Renaming…' : 'Rename'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
 
       {deleteFileTarget && (
         <Modal isOpen={true} onClose={() => setDeleteFileTarget(null)} title="Delete File">

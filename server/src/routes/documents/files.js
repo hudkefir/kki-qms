@@ -22,6 +22,25 @@ const upload = multer({
   },
 });
 
+/**
+ * Validate a user-chosen stored file name and force it to keep `ext`.
+ * Accepts the name with or without the extension; returns { name } or { error }.
+ */
+function resolveStoredName(input, ext) {
+  let name = String(input ?? '').trim();
+  if (ext && name.toLowerCase().endsWith(ext.toLowerCase())) {
+    name = name.slice(0, -ext.length).trim();
+  }
+  if (!name) return { error: 'File name cannot be empty' };
+  if (/[\\/:*?"<>|\x00-\x1f]/.test(name)) {
+    return { error: 'File name cannot contain \\ / : * ? " < > | or control characters' };
+  }
+  if (/^\.+$/.test(name)) return { error: 'Invalid file name' };
+  const full = `${name}${ext || ''}`;
+  if (full.length > 255) return { error: 'File name is too long (max 255 characters)' };
+  return { name: full };
+}
+
 /** Strip characters that could break out of a Content-Disposition header value */
 function safeHeaderFilename(name) {
   return String(name).replace(/["\r\n]/g, '');
@@ -132,6 +151,15 @@ router.post('/sops/:id/upload', requireAuth, requireWriteAccess, upload.single('
     const ext = extname(req.file.originalname).toLowerCase();
     const fileType = ext === '.pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
+    // Optional caller-chosen stored name (form field "filename"); the uploaded
+    // file's extension is always kept. Defaults to the uploaded file's own name.
+    let storedName = req.file.originalname;
+    if (req.body?.filename !== undefined && String(req.body.filename).trim() !== '') {
+      const resolved = resolveStoredName(req.body.filename, extname(req.file.originalname));
+      if (resolved.error) return res.status(400).json({ error: resolved.error });
+      storedName = resolved.name;
+    }
+
     // Build storage filename and path
     const base = basename(sanitizeFilename(req.file.originalname), ext);
     const diskFilename = `${base}_${Date.now()}${ext}`;
@@ -156,7 +184,7 @@ router.post('/sops/:id/upload', requireAuth, requireWriteAccess, upload.single('
     `, [
       req.params.id,
       storagePath,
-      req.file.originalname,
+      storedName,
       fileType,
       req.file.size,
       version,
@@ -193,7 +221,8 @@ router.post('/sops/:id/upload', requireAuth, requireWriteAccess, upload.single('
     );
 
     logAudit(req, 'upload_file', 'sops', req.params.id, sop.sop_number, {
-      filename: req.file.originalname,
+      filename: storedName,
+      uploaded_filename: req.file.originalname,
       version,
       size: req.file.size,
       doc_version_from: previousDocVersion,
@@ -326,6 +355,48 @@ router.delete('/files/:id', requireAuth, requireRole('admin'), async (req, res) 
   } catch (err) {
     console.error('File delete error:', err);
     res.status(500).json({ error: 'File deletion failed' });
+  }
+});
+
+// PUT /api/files/:id/rename — change the stored file's display/download name only.
+// Does not touch the file content, storage path, file version, dates, status,
+// or the SOP's document version.
+router.put('/files/:id/rename', requireAuth, requireWriteAccess, async (req, res) => {
+  try {
+    if (!/^\d+$/.test(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid file ID' });
+    }
+
+    const file = await db.get(
+      'SELECT sf.*, s.sop_number FROM sop_files sf JOIN sops s ON sf.sop_id = s.id WHERE sf.id = ?',
+      [req.params.id]
+    );
+    if (!file) return res.status(404).json({ error: 'File not found' });
+
+    const resolved = resolveStoredName(req.body?.name, extname(file.original_name));
+    if (resolved.error) return res.status(400).json({ error: resolved.error });
+    if (resolved.name === file.original_name) {
+      return res.status(400).json({ error: 'New name is the same as the current name' });
+    }
+
+    await db.run('UPDATE sop_files SET original_name = ? WHERE id = ?', [resolved.name, req.params.id]);
+
+    logAudit(req, 'rename_file', 'sops', file.sop_id, file.sop_number, {
+      file_id: file.id,
+      version: file.version,
+      old_name: file.original_name,
+      new_name: resolved.name,
+      renamed_by: req.session.user.username,
+      renamed_at: new Date().toISOString(),
+      old_values: { original_name: file.original_name },
+      new_values: { original_name: resolved.name },
+    });
+
+    const updated = await db.get('SELECT * FROM sop_files WHERE id = ?', [req.params.id]);
+    res.json(updated);
+  } catch (err) {
+    console.error('File rename error:', err);
+    res.status(500).json({ error: 'File rename failed' });
   }
 });
 
