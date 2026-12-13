@@ -7,6 +7,7 @@ import { logAudit } from '../../auditMiddleware.js';
 import { sanitizeFilename } from '../../sanitize.js';
 import { uploadFile, downloadFile, deleteFile } from '../../supabase.js';
 import { parseSOPDocx } from '../../sopParse.js';
+import { appendSignaturePage } from '../../lib/sopSignedDocx.js';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -268,6 +269,42 @@ router.get('/files/:id/download', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('File download error:', err);
     res.status(500).json({ error: 'File download failed' });
+  }
+});
+
+// GET /api/files/:id/download-signed — .docx copy with an Electronic Signature
+// Manifest page appended. Lists only signatures bound to THIS file (sop_file_id
+// in the signed payload). The stored master file is not modified.
+router.get('/files/:id/download-signed', requireAuth, async (req, res) => {
+  try {
+    const file = await db.get('SELECT sf.*, s.sop_number, s.title FROM sop_files sf JOIN sops s ON sf.sop_id = s.id WHERE sf.id = ?', [req.params.id]);
+    if (!file) return res.status(404).json({ error: 'File not found' });
+    if (extname(file.original_name || '').toLowerCase() !== '.docx') {
+      return res.status(415).json({ error: 'Signed copies are available for .docx files only' });
+    }
+    const sigs = (await db.pool.query(
+      `SELECT id, signature_type, meaning, signed_by, signed_at, payload_hash,
+              signed_payload->>'role' AS role, signed_payload->>'signer_name' AS signer_name
+         FROM digital_signatures
+        WHERE sop_id = $1 AND record_type = 'sop'
+          AND signed_payload->'document'->>'sop_file_id' = $2::text
+        ORDER BY signed_at`, [file.sop_id, String(file.id)])).rows;
+
+    logAudit(req, 'download_signed_file', 'sops', file.sop_id, file.sop_number, {
+      filename: file.original_name, version: file.version, signature_ids: sigs.map(s => s.id),
+    });
+
+    const buffer = await downloadFile(file.filename);
+    const out = await appendSignaturePage(buffer, {
+      sop: { sop_number: file.sop_number, title: file.title }, file, signatures: sigs, generatedAt: new Date(),
+    });
+    const name = file.original_name.replace(/\.docx$/i, '') + (sigs.length ? '_SIGNED.docx' : '_UNSIGNED.docx');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeHeaderFilename(name)}"`);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    res.send(out);
+  } catch (err) {
+    console.error('Signed download error:', err);
+    res.status(500).json({ error: 'Signed download failed' });
   }
 });
 

@@ -1059,6 +1059,16 @@ export default function SOPDetail() {
                                 <Download className="w-3.5 h-3.5" />
                                 Download
                               </a>
+                              {/\.docx$/i.test(current.original_name || '') && (
+                                <a
+                                  href={`/api/files/${current.id}/download-signed`}
+                                  className="flex items-center gap-1 text-xs text-green-700 hover:text-green-900 font-medium"
+                                  title="Word copy with the electronic signature page added"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  Signed copy
+                                </a>
+                              )}
                               {canWrite() && (
                                 <button
                                   onClick={(e) => { e.stopPropagation(); openRename(current); }}
