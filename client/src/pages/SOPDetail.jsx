@@ -69,6 +69,7 @@ function previewNextVersion(current, filename, major) {
 }
 import LinkedDocuments from '../components/LinkedDocuments';
 import SOPForms from '../components/SOPForms';
+import SopSignatures from '../components/SopSignatures';
 
 const TABS = [
   { key: 'overview', label: 'Overview', icon: FileText },
@@ -879,6 +880,9 @@ export default function SOPDetail() {
                       </div>
                     </div>
                   </div>
+
+                  {/* Signatures (ERP operator PIN) */}
+                  <SopSignatures sop={sop} canSign={canWrite()} />
 
                   {/* Dates */}
                   <div>
