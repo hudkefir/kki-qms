@@ -109,6 +109,7 @@ function sanitizeForLog(obj) {
   // Remove sensitive fields
   delete sanitized.password;
   delete sanitized.password_hash;
+  delete sanitized.pin;
   // Truncate long text fields
   for (const key of Object.keys(sanitized)) {
     if (typeof sanitized[key] === 'string' && sanitized[key].length > 500) {
